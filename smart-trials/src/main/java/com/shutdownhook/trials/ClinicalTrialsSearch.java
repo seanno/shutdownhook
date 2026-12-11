@@ -9,15 +9,22 @@ import java.io.Closeable;
 import java.util.*;
 import java.util.logging.Logger;
 
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+
 import com.shutdownhook.toolbox.WebRequests;
 import com.shutdownhook.trials.ClinicalTrialsTypes.*;
 
 public class ClinicalTrialsSearch implements Closeable
 {
-	// Service details at https://clinicaltrials.gov/ct2/home		
+	// API v2 docs at https://clinicaltrials.gov/data-api/api
 	private final static String BASE_QUERY_URL =
-		"https://clinicaltrials.gov/ct2/results/download_fields?" +
-		"down_count=50&down_flds=all&down_fmt=tsv";
+		"https://clinicaltrials.gov/api/v2/studies";
+
+	private final static String TRIAL_URL_FMT =
+		"https://clinicaltrials.gov/study/%s";
 
 	// +--------------------+
 	// | Query and Response |
@@ -35,7 +42,7 @@ public class ClinicalTrialsSearch implements Closeable
 			LegacyGender lg = LegacyGender.find(input);
 			if (lg != null) Gender = lg;
 		}
-		
+
 		public void setCountry(String input) {
 			Country = null;
 			String cleanInput = (input != null && input.length() > 2 ? input.substring(0,2) : input);
@@ -43,7 +50,7 @@ public class ClinicalTrialsSearch implements Closeable
 				String locCountry = loc.getCountry();
 				if (locCountry.length() == 0) continue;
 				if (locCountry.length() > 2) locCountry = locCountry.substring(0,2);
-				
+
 				if (cleanInput.equalsIgnoreCase(locCountry) ||
 					cleanInput.equalsIgnoreCase(loc.getDisplayCountry())) {
 					Country = locCountry;
@@ -84,67 +91,141 @@ public class ClinicalTrialsSearch implements Closeable
 
 	public List<Trial> search(Query query) throws Exception {
 
-		WebRequests.Response response = requests.fetch(BASE_QUERY_URL,
-													   makeQueryParams(query));
-		
+		WebRequests.Params params = makeQueryParams(query);
+		params.setAccept("application/json");
+
+		WebRequests.Response response = requests.fetch(BASE_QUERY_URL, params);
+
 		if (!response.successful()) {
 
 			if (response.Status == 404) {
-				// this is actually fine ... just means no results
-				return(new ArrayList<Trial>()); 
+				return(new ArrayList<Trial>());
 			}
-			
+
 			String msg = String.format("Error calling clinicaltrials.gov (%d: %s)",
 									   response.Status, response.StatusText);
-			
+
 			throw new Exception(msg, response.Ex);
 		}
-		
+
 		return(parseQueryResponse(response.Body));
 	}
 
-	private List<Trial> parseQueryResponse(String tsv) {
-		
+	private List<Trial> parseQueryResponse(String json) {
+
 		List<Trial> trials = new ArrayList<Trial>();
 
-		String[] lines = tsv.split("\n");
-		Map<String,Integer> headers = readHeaders(lines[0].split("\t"));
+		JsonObject root = JsonParser.parseString(json).getAsJsonObject();
+		JsonArray studies = root.getAsJsonArray("studies");
+		if (studies == null) return(trials);
 
-		for (int i = 1; i < lines.length; ++i) {
-			
+		for (JsonElement studyElem : studies) {
+
+			JsonObject study = studyElem.getAsJsonObject();
+			JsonObject protocol = study.getAsJsonObject("protocolSection");
+			if (protocol == null) continue;
+
 			Trial trial = new Trial();
 			trials.add(trial);
 
-			String[] fields = lines[i].split("\t");
-			trial.NCTNumber = fields[headers.get("NCT Number")];
-			trial.Title = fields[headers.get("Title")];
-			trial.Acronym = fields[headers.get("Acronym")];
-			trial.Status = fields[headers.get("Status")];
-			trial.Conditions = parsePsv(fields[headers.get("Conditions")]);
-			trial.Interventions = parsePsv(fields[headers.get("Interventions")]);
-			trial.Locations = parsePsv(fields[headers.get("Locations")]);
-			trial.Url = fields[headers.get("URL")];
+			// identification
+			JsonObject idMod = protocol.getAsJsonObject("identificationModule");
+			if (idMod != null) {
+				trial.NCTNumber = jsonString(idMod, "nctId");
+				trial.Title = jsonString(idMod, "briefTitle");
+				trial.Acronym = jsonString(idMod, "acronym");
+			}
+
+			// status
+			JsonObject statusMod = protocol.getAsJsonObject("statusModule");
+			if (statusMod != null) {
+				trial.Status = jsonString(statusMod, "overallStatus");
+			}
+
+			// conditions
+			JsonObject condMod = protocol.getAsJsonObject("conditionsModule");
+			if (condMod != null) {
+				trial.Conditions = jsonStringArray(condMod, "conditions");
+			}
+
+			// interventions
+			JsonObject armsMod = protocol.getAsJsonObject("armsInterventionsModule");
+			if (armsMod != null) {
+				JsonArray interventions = armsMod.getAsJsonArray("interventions");
+				if (interventions != null) {
+					List<String> names = new ArrayList<String>();
+					for (JsonElement ie : interventions) {
+						JsonObject interv = ie.getAsJsonObject();
+						String type = jsonString(interv, "type");
+						String name = jsonString(interv, "name");
+						if (type != null && name != null) {
+							names.add(type + ": " + name);
+						} else if (name != null) {
+							names.add(name);
+						}
+					}
+					if (names.size() > 0) {
+						trial.Interventions = names.toArray(new String[names.size()]);
+					}
+				}
+			}
+
+			// locations
+			JsonObject contactsMod = protocol.getAsJsonObject("contactsLocationsModule");
+			if (contactsMod != null) {
+				JsonArray locations = contactsMod.getAsJsonArray("locations");
+				if (locations != null) {
+					List<String> locs = new ArrayList<String>();
+					for (JsonElement le : locations) {
+						JsonObject loc = le.getAsJsonObject();
+						StringBuilder sb = new StringBuilder();
+						String facility = jsonString(loc, "facility");
+						String city = jsonString(loc, "city");
+						String state = jsonString(loc, "state");
+						String country = jsonString(loc, "country");
+						if (facility != null) sb.append(facility);
+						if (city != null) { if (sb.length() > 0) sb.append(", "); sb.append(city); }
+						if (state != null) { if (sb.length() > 0) sb.append(", "); sb.append(state); }
+						if (country != null) { if (sb.length() > 0) sb.append(", "); sb.append(country); }
+						if (sb.length() > 0) locs.add(sb.toString());
+					}
+					if (locs.size() > 0) {
+						trial.Locations = locs.toArray(new String[locs.size()]);
+					}
+				}
+			}
+
+			// URL
+			if (trial.NCTNumber != null) {
+				trial.Url = String.format(TRIAL_URL_FMT, trial.NCTNumber);
+			}
 		}
-		
+
 		return(trials);
 	}
 
-	private String[] parsePsv(String input) {
-		return(input.trim().isEmpty() ? null : input.split("\\|"));
+	private static String jsonString(JsonObject obj, String key) {
+		JsonElement e = obj.get(key);
+		return(e != null && !e.isJsonNull() ? e.getAsString() : null);
 	}
 
-	private Map<String,Integer> readHeaders(String[] headers) {
-		Map<String,Integer> headerPositions = new HashMap<String,Integer>();
-		for (int i = 0; i < headers.length; ++i) headerPositions.put(headers[i].trim(), i);
-		return(headerPositions);
+	private static String[] jsonStringArray(JsonObject obj, String key) {
+		JsonArray arr = obj.getAsJsonArray(key);
+		if (arr == null || arr.size() == 0) return(null);
+		String[] result = new String[arr.size()];
+		for (int i = 0; i < arr.size(); ++i) result[i] = arr.get(i).getAsString();
+		return(result);
 	}
-	
+
 	private WebRequests.Params makeQueryParams(Query query) {
 
 		WebRequests.Params params = new WebRequests.Params();
 
+		params.addQueryParam("pageSize", "50");
+
 		// hardcodes Recruiting / Not Yet Recruiting / Enrolling by Invitation
-		params.addQueryParam("recrs", "abf"); 
+		params.addQueryParam("filter.overallStatus",
+			"RECRUITING|NOT_YET_RECRUITING|ENROLLING_BY_INVITATION");
 
 		if (query.Conditions.size() > 0) {
 			StringBuilder sb = new StringBuilder();
@@ -152,26 +233,54 @@ public class ClinicalTrialsSearch implements Closeable
 				if (sb.length() > 0) sb.append(",");
 				sb.append(condition);
 			}
-			params.addQueryParam("cond", sb.toString());
+			params.addQueryParam("query.cond", sb.toString());
 		}
+
+		// age and gender use aggFilters
+		List<String> aggFilters = new ArrayList<String>();
 
 		if (query.AgeYears != null) {
-			params.addQueryParam("age_v", query.AgeYears.toString());
-		}
-		
-		if (query.Gender != null) {
-			if (query.Gender.equals(LegacyGender.M)) params.addQueryParam("gndr", "Male");
-			if (query.Gender.equals(LegacyGender.F)) params.addQueryParam("gndr", "Female");
+			if (query.AgeYears < 18) {
+				aggFilters.add("ages:child");
+			} else if (query.AgeYears >= 65) {
+				aggFilters.add("ages:older");
+			} else {
+				aggFilters.add("ages:adult");
+			}
 		}
 
+		if (query.Gender != null) {
+			if (query.Gender.equals(LegacyGender.M)) aggFilters.add("sex:m");
+			if (query.Gender.equals(LegacyGender.F)) aggFilters.add("sex:f");
+		}
+
+		if (aggFilters.size() > 0) {
+			StringBuilder sb = new StringBuilder();
+			for (String f : aggFilters) {
+				if (sb.length() > 0) sb.append(",");
+				sb.append(f);
+			}
+			params.addQueryParam("aggFilters", sb.toString());
+		}
+
+		// location filtering via query.locn (free text location search)
 		if (query.Country != null) {
-			params.addQueryParam("cntry", query.Country);
+			StringBuilder locn = new StringBuilder();
+			// resolve country code to display name for the API
+			for (Locale loc : Locale.getAvailableLocales()) {
+				if (loc.getCountry().equalsIgnoreCase(query.Country)) {
+					locn.append(loc.getDisplayCountry(Locale.ENGLISH));
+					break;
+				}
+			}
+			if (locn.length() == 0) locn.append(query.Country);
+
 			if (query.StateProvince != null &&
 				(query.Country.equals("US") || query.Country.equals("CA"))) {
-				
-				params.addQueryParam("state",
-									 query.Country + ":" + query.StateProvince.toString());
-			}					
+				locn.append(" ").append(query.StateProvince.getDisplayName());
+			}
+
+			params.addQueryParam("query.locn", locn.toString());
 		}
 
 		return(params);
@@ -185,7 +294,7 @@ public class ClinicalTrialsSearch implements Closeable
 			System.out.println("       NAME = condition,age,gender,country,state");
 			return;
 		}
-		
+
 		Query query = new Query();
 		for (int i = 0; i < args.length; ++i) {
 			String[] nv = args[i].split("=");
@@ -218,7 +327,7 @@ public class ClinicalTrialsSearch implements Closeable
 	}
 
 	private WebRequests requests;
-	
+
 	private final static Logger log =
 		Logger.getLogger(ClinicalTrialsSearch.class.getName());
 }
