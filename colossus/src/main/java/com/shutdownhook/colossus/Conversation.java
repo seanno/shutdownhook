@@ -189,6 +189,7 @@ public class Conversation implements Closeable
 	}
 	
 	public OpenAI.Message addUserMessage(String input, String imageUrl) throws IOException {
+		if (input != null && cfg.AutoEnv) input = environment.getTimeStamp() + input;
 		return(addMessage(input, imageUrl, OpenAI.ROLE_USER));
 	}
 
@@ -217,14 +218,14 @@ public class Conversation implements Closeable
 		StringBuilder sb = new StringBuilder();
 
 		String effectiveSystemPrompt = cfg.getSystemPrompt();
-		if (effectiveSystemPrompt != null) sb.append(effectiveSystemPrompt);
+		if (!Easy.nullOrEmpty(effectiveSystemPrompt)) sb.append(effectiveSystemPrompt);
 
 		if (cfg.AutoEnv) {
 			sb.append(environment.getLocation());
 			sb.append(environment.getTimeZone());
 		}
-		
-		messageHistory.add(makeSystemMessage(sb.toString()));
+
+		if (sb.length() > 0) messageHistory.add(makeSystemMessage(sb.toString()));
 	}
 
 	// +--------+
@@ -278,17 +279,26 @@ public class Conversation implements Closeable
 		String request = makeRequestBody(input, imageUrl);
 
 		if (request == null) return(cfg.ConversationTooLargeMessage);
-		
+
 		log.info(String.format("Request started, length=%d", request.length()));
 		long startNanos = System.nanoTime();
 
-		String body = sendRequest(provider.getCompletionPath(), request);
+		String body = null;
+		ModelProvider.DeserializeResult result = null;
+		OpenAI.Response response = null;
+		
+		try {
+			body = sendRequest(provider.getCompletionPath(), request);
+			result = provider.deserializeResponse(body);
+			response = result.Response;
 
-		ModelProvider.DeserializeResult result = provider.deserializeResponse(body);
-		OpenAI.Response response = result.Response;
-
-		if (response.choices == null || response.choices.length != 1) {
-			throw new Exception(String.format("No unique choice in response: %s", body));
+			if (response.choices == null || response.choices.length != 1) {
+				throw new Exception(String.format("No unique choice in response: %s", body));
+			}
+		}
+		catch (Exception sendEx) {
+			maybeVerboseLog(verboseLogPath, turnIndex, request, "", "exception");
+			throw sendEx;
 		}
 
 		OpenAI.Choice choice = response.choices[0];
@@ -556,7 +566,7 @@ public class Conversation implements Closeable
 		WebRequests.Response webResponse = utils.getRequests().fetch(url, webParams);
 		
 		if (!webResponse.successful()) {
-			// System.out.println(webResponse.toString());
+			System.out.println(webResponse.toString());
 			webResponse.throwException("completion");
 		}
 

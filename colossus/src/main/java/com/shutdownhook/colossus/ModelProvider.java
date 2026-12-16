@@ -82,7 +82,7 @@ public abstract class ModelProvider
 
 			default:
 			case OPENAI:
-				return(new Provider_OpenAI(conversation, info));
+				return(new Provider_OpenAI(conversation, info, false));
 		}
 	}
 
@@ -97,8 +97,10 @@ public abstract class ModelProvider
 			public ModelLimits.Simple.Config Limits = new ModelLimits.Simple.Config();
 		}
 		
-		public Provider_OpenAI(Conversation conversation, ModelInfo info) throws Exception {
+		public Provider_OpenAI(Conversation conversation, ModelInfo info, boolean legacyMaxTokens) throws Exception {
 			super(conversation, info);
+
+			this.legacyMaxTokens = legacyMaxTokens;
 			
 			JsonObject cfgJson = conversation.getConfig().ModelProviderConfig;
 			this.cfg = (cfgJson == null ? new Config() : utils.getGson().fromJson(cfgJson, Config.class));
@@ -114,7 +116,20 @@ public abstract class ModelProvider
 		}
 
 		public String serializeRequest(OpenAI.Request request) throws Exception {
-			return(utils.getCompactGson().toJson(request));
+
+			if (legacyMaxTokens) {
+				// provider expects max_tokens
+				return(utils.getCompactGson().toJson(request));
+			}
+
+			// provider expects max_completion_tokens
+			JsonObject req = utils.getGson().toJsonTree(request).getAsJsonObject();
+			if (req.has("max_tokens")) {
+				req.add("max_completion_tokens", req.get("max_tokens"));
+				req.remove("max_tokens");
+			}
+			
+			return(utils.getCompactGson().toJson(req));
 		}
 		
 		public ModelProvider.DeserializeResult deserializeResponse(String response) throws Exception {
@@ -132,6 +147,7 @@ public abstract class ModelProvider
 
 		private Config cfg;
 		private ModelLimits.Simple limits;
+		private boolean legacyMaxTokens;
 	}
 	
 	// +---------------------+
@@ -146,7 +162,7 @@ public abstract class ModelProvider
 		}
 
 		public Provider_OpenRouter(Conversation conversation, ModelInfo info) throws Exception {
-			super(conversation, info);
+			super(conversation, info, true);
 			
 			JsonObject cfgJson = conversation.getConfig().ModelProviderConfig;
 			this.cfg = (cfgJson == null ? new Config() : utils.getGson().fromJson(cfgJson, Config.class));
@@ -191,7 +207,7 @@ public abstract class ModelProvider
 		}
 		
 		public Provider_Llama(Conversation conversation, ModelInfo info) throws Exception {
-			super(conversation, info);
+			super(conversation, info, true);
 
 			JsonObject cfgJson = conversation.getConfig().ModelProviderConfig;
 			this.cfg = (cfgJson == null ? new Config() : utils.getGson().fromJson(cfgJson, Config.class));
