@@ -567,6 +567,7 @@ public class Conversation implements Closeable
 		
 		if (!webResponse.successful()) {
 			//System.out.println(webResponse.toString());
+			log.warning(webResponse.toString());
 			webResponse.throwException("completion");
 		}
 
