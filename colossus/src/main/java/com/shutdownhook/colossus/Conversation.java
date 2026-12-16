@@ -297,7 +297,7 @@ public class Conversation implements Closeable
 			}
 		}
 		catch (Exception sendEx) {
-			maybeVerboseLog(verboseLogPath, turnIndex, request, "", "exception");
+			maybeVerboseLog(verboseLogPath, turnIndex, request, "null", "exception");
 			throw sendEx;
 		}
 
@@ -566,7 +566,7 @@ public class Conversation implements Closeable
 		WebRequests.Response webResponse = utils.getRequests().fetch(url, webParams);
 		
 		if (!webResponse.successful()) {
-			System.out.println(webResponse.toString());
+			//System.out.println(webResponse.toString());
 			webResponse.throwException("completion");
 		}
 
