@@ -115,6 +115,7 @@ public class WebRequests implements Closeable
 		public Exception Ex;
 		public String Body;
 		public Map<String,List<String>> Headers;
+		public Instant LastModified;
 
 		public boolean successful() {
 			return(Ex == null && Status >= 200 && Status <= 300);
@@ -201,7 +202,7 @@ public class WebRequests implements Closeable
 		catch (InterruptedException e) {
 			// oh well
 		}
-	}
+ }
 
 	public Response fetch(String url) {
 		return(fetch(url, new Params()));
@@ -273,6 +274,7 @@ public class WebRequests implements Closeable
 				response.Status = conn.getResponseCode();
 				response.StatusText = conn.getResponseMessage();
 				response.Headers = conn.getHeaderFields();
+				response.LastModified = Instant.ofEpochMilli(conn.getLastModified());
 				
 				InputStream stm = getInputStreamReally(conn);
 				if (params.ForceGzip != null && params.ForceGzip) stm = new GZIPInputStream(stm);

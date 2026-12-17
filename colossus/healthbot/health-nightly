@@ -1,0 +1,20 @@
+#!/bin/sh
+# Nightly run. Cron calls this as healthbot.
+H=/home/healthbot
+REPORT=$H/logs/report.md
+LOG=$H/logs/last-run.log
+
+. $H/.colossus-env
+
+# stdout is the report, stderr is the log
+timeout 2h java -cp $H/app/colossus-1.0-SNAPSHOT.jar \
+  com.shutdownhook.colossus.Conversation $H/conversation.json \
+  ask "Begin nightly run." > $REPORT 2> $LOG ||
+  echo "$(date +%F) ACTION: healthbot run failed or timed out; see last-run.log" >> $REPORT
+
+# always upload, so a failed run shows up too
+curl -sSf --max-time 60 -T $REPORT "$REPORT_TARGET_URL" \
+  -H "x-ms-blob-type: BlockBlob" \
+  -H "Content-Type: text/markdown; charset=utf-8" \
+  -H "x-ms-blob-cache-control: no-cache" >> $LOG 2>&1 ||
+  echo "report upload failed" >> $LOG

@@ -138,7 +138,7 @@ install -o root -g root -m 440 "$t" "$SUDOERS"
 # Colossus prints only the final report to stdout; its logging goes to stderr.
 [ -e "$CRON" ] || cat > "$CRON" <<CRONTAB
 # m h dom mon dow user command
-30 3 * * * $U . $H/.colossus-env && timeout 2h java -cp $H/app/colossus-1.0-SNAPSHOT.jar com.shutdownhook.colossus.Conversation $H/conversation.json ask "Begin nightly run." > $H/logs/report.md 2> $H/logs/last-run.log || echo "\$(date +\\%F) ACTION: healthbot run failed or timed out; see last-run.log" >> $H/logs/report.md
+15 7 * * * healthbot /home/healthbot/bin/health-nightly
 CRONTAB
 chown root:root "$CRON"; chmod 644 "$CRON"
 

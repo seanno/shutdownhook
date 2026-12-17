@@ -7,15 +7,19 @@
 //         (optional) postData = content to POST (if not present will GET)
 //         (optional) contentType = if POST, Content-Type header to send
 //         (optional) timeoutSeconds = seconds to wait for response (default 2 min)
+//         (optional) maxAgeHours = Last-Modified header must exist and be < this long ago
 //         (optional) search = string that must be present in returned content
 
 package com.shutdownhook.backstop;
 
+import java.time.Instant;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 import com.shutdownhook.toolbox.Easy;
+import com.shutdownhook.toolbox.Template;
 import com.shutdownhook.toolbox.Timey;
 import com.shutdownhook.toolbox.WebRequests;
 
@@ -69,6 +73,15 @@ public class WebResource implements Checker
 			return;
 		}
 
+		String maxAgeHoursStr = params.get("maxAgeHours");
+		int maxAgeHours = (Easy.nullOrEmpty(maxAgeHoursStr) ? 0 : Integer.parseInt(maxAgeHoursStr));
+		if (isStale(response.LastModified, maxAgeHours)) {
+			String msg = String.format("Resource is stale (> %d max hours); LastModified = %s",
+									   maxAgeHours, response.LastModified.toString());
+			statuses.add(new Status("", StatusLevel.ERROR, msg, infoUrl));
+			return;
+		}
+
 		String search = params.get("search");
 		if (!Easy.nullOrEmpty(search) && response.Body.indexOf(search) == -1) {
 			String msg = String.format("\"%s\" not found in body: %s", search, trunc(response.Body));
@@ -78,6 +91,13 @@ public class WebResource implements Checker
 
 		String msg = String.format("%d ms response", millis);
 		statuses.add(new Status("", StatusLevel.OK, msg, infoUrl));
+	}
+
+	private static boolean isStale(Instant lastModified, int maxAgeHours) {
+		if (maxAgeHours <= 0) return(false);
+		if (lastModified == null) return(true);
+		Instant minInstant = Instant.now().minusSeconds(maxAgeHours * 60 * 60);
+		return(lastModified.isBefore(minInstant));
 	}
 
 	private String trunc(String input) {
