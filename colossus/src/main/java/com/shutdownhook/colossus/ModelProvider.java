@@ -16,19 +16,41 @@ import com.shutdownhook.toolbox.WebRequests;
 
 public abstract class ModelProvider
 {
+	private static final double CHAR_TO_TOKEN_FACTOR = (1d / 3.0d); // conservative
+
 	public ModelProvider(Conversation conversation, ModelInfo info) {
 		this.conversation = conversation;
 		this.utils = conversation.getUtils();
 		this.info = info;
 	}
 
+	// test-only constructor (no conversation/utils needed)
+	protected ModelProvider(ModelInfo info) {
+		this.info = info;
+	}
+
 	public ModelInfo getInfo() { return(info); }
+
+	// Context Size - hardcoded in model info
 	
-	public abstract ModelLimits getLimits();
+	public long getContextSize() {
+		return(info.ContextSize);
+	}
+	
+	public long getInputTokenBudget(long maxOutputTokens) {
+		return(getContextSize() - maxOutputTokens);
+	}
+
+	// Token Counting - simple, conservative factor-based approach
+	
+	public long countTokens(String input) {
+		return((long)(((double)input.length()) * CHAR_TO_TOKEN_FACTOR)); }
 	
 	public long countTokens(OpenAI.Request request) throws Exception {
-		return(getLimits().countTokens(serializeRequest(request)));
+		return(countTokens(serializeRequest(request)));
 	}
+
+	// Request Marshalling
 	
 	public abstract String serializeRequest(OpenAI.Request request) throws Exception;
 
@@ -40,9 +62,13 @@ public abstract class ModelProvider
 	
 	public abstract DeserializeResult deserializeResponse(String response) throws Exception;
 
+	// Request Logistics
+
 	public abstract String getCompletionPath();
 	public abstract void addAuthenticationHeaders(WebRequests.Params params, String apiKey);
 
+	// Members
+	
 	protected Conversation conversation;
 	protected Utility utils;
 	protected ModelInfo info;
@@ -92,23 +118,11 @@ public abstract class ModelProvider
 
 	public static class Provider_OpenAI extends ModelProvider
 	{
-		public static class Config
-		{
-			public ModelLimits.Simple.Config Limits = new ModelLimits.Simple.Config();
-		}
-		
 		public Provider_OpenAI(Conversation conversation, ModelInfo info, boolean legacyMaxTokens) throws Exception {
 			super(conversation, info);
-
 			this.legacyMaxTokens = legacyMaxTokens;
-			
-			JsonObject cfgJson = conversation.getConfig().ModelProviderConfig;
-			this.cfg = (cfgJson == null ? new Config() : utils.getGson().fromJson(cfgJson, Config.class));
-						
-			this.limits = new ModelLimits.Simple(info, utils, cfg.Limits);
 		}
 		
-		public ModelLimits getLimits() { return(limits); }
 		public String getCompletionPath() { return("/v1/chat/completions"); }
 
 		public void addAuthenticationHeaders(WebRequests.Params params, String apiKey) {
@@ -145,8 +159,6 @@ public abstract class ModelProvider
 			return(result);
 		}
 
-		private Config cfg;
-		private ModelLimits.Simple limits;
 		private boolean legacyMaxTokens;
 	}
 	
@@ -156,7 +168,7 @@ public abstract class ModelProvider
 
 	public static class Provider_OpenRouter extends Provider_OpenAI
 	{
-		public static class Config extends Provider_OpenAI.Config
+		public static class Config 
 		{
 			public String SessionId;
 		}
@@ -203,22 +215,115 @@ public abstract class ModelProvider
 	{
 		public static class Config
 		{
-			public ModelLimits.Llama.Config Limits = new ModelLimits.Llama.Config();
+			public String TokenizePath = "/tokenize";
+			public String InputTokensPath = "/v1/chat/completions/input_tokens";
+			public String PropsPathPrefix = "/props?model=";
 		}
 		
 		public Provider_Llama(Conversation conversation, ModelInfo info) throws Exception {
 			super(conversation, info, true);
-
 			JsonObject cfgJson = conversation.getConfig().ModelProviderConfig;
 			this.cfg = (cfgJson == null ? new Config() : utils.getGson().fromJson(cfgJson, Config.class));
-			
-			this.limits = new ModelLimits.Llama(info, utils, cfg.Limits);
+			setupModelProps();
 		}
-		
-		public ModelLimits getLimits() { return(limits); }
 
+		public long getContextSize() {
+			return(modelProps.default_generation_settings.n_ctx);
+		}
+
+		// countTokens (two flavors)
+
+		public long countTokens(OpenAI.Request request) throws Exception {
+
+			try {
+				String post = serializeRequest(request);
+
+				String url = Easy.urlPaste(info.ApiUrl, cfg.InputTokensPath);
+				String body = utils.simpleFetchUrl(url, post);
+				JsonObject jsonResponse = JsonParser.parseString(body).getAsJsonObject();
+
+				return(jsonResponse.get("input_tokens").getAsLong());
+				
+			}
+			catch (Exception e) {
+				log.warning(Easy.exMsg(e, "countTokens(request)", true));
+				return(super.countTokens(request));
+			}
+		}
+
+		public long countTokens(String input) {
+
+			try {
+				JsonObject jsonPost = new JsonObject();
+				jsonPost.addProperty("model", info.ApiId);
+				jsonPost.addProperty("content", input);
+
+				String post = jsonPost.toString();
+				String url = Easy.urlPaste(info.ApiUrl, cfg.TokenizePath);
+				String body = utils.simpleFetchUrl(url, post);
+				JsonObject jsonResponse = JsonParser.parseString(body).getAsJsonObject();
+
+				return(jsonResponse.get("tokens").getAsJsonArray().size());
+			}
+			catch (Exception e) {
+				log.warning(Easy.exMsg(e, "countTokens(string)", true));
+				return(super.countTokens(input));
+			}
+		}
+
+		// ModelProps
+
+		// (Note this structure is overkill for just context size; but it seems likely
+		//  that we'll want more data than that someday so easy to leave like this.)
+		
+		public static class GenerationSettings
+		{
+			public long n_ctx;
+		}
+	
+		public static class ModelProps
+		{
+			public GenerationSettings default_generation_settings;
+		}
+
+		private final static int MODEL_PROPS_DELAY_MS = 2000;
+		private final static int MODEL_PROPS_RETRY_LIMIT = 3;
+	
+		private void setupModelProps() throws Exception {
+
+			int tries = 0;
+		
+			while (true) {
+			
+				try {
+					++tries;
+					trySetupModelProps();
+					return;
+				}
+				catch (Exception e) {
+				
+					if (tries < MODEL_PROPS_RETRY_LIMIT) {
+						log.info("(Hopefully) transient ex getting model props; will retry: " + e.toString());
+						Thread.sleep(MODEL_PROPS_DELAY_MS);
+					}
+					else {
+						log.severe("FATAL ex getting model props: " + e.toString());
+						return;
+					}
+				}
+			}
+		}
+
+		private void trySetupModelProps() throws Exception {
+			String url = Easy.urlPaste(info.ApiUrl, cfg.PropsPathPrefix + Easy.urlEncode(info.ApiId));
+			String body = utils.simpleFetchUrl(url, null);
+			this.modelProps = utils.getGson().fromJson(body, ModelProps.class);
+		}
+
+		// members
+		
 		private Config cfg;
-		private ModelLimits.Llama limits;
+		private ModelProps modelProps;
 	}
 	
 	// +-----------------+
@@ -230,7 +335,6 @@ public abstract class ModelProvider
 		public static class Config
 		{
 			public boolean AutomaticCaching = true;
-			public ModelLimits.Simple.Config Limits = new ModelLimits.Simple.Config();
 		}
 		
 		public Provider_Claude(Conversation conversation, ModelInfo info) throws Exception {
@@ -238,8 +342,6 @@ public abstract class ModelProvider
 
 			JsonObject cfgJson = conversation.getConfig().ModelProviderConfig;
 			this.cfg = (cfgJson == null ? new Config() : utils.getGson().fromJson(cfgJson, Config.class));
-			
-			this.limits = new ModelLimits.Simple(info, utils, cfg.Limits);
 		}
 		
 		public String serializeRequest(OpenAI.Request request) throws Exception {
@@ -250,7 +352,6 @@ public abstract class ModelProvider
 			return(Claude.deserializeResponse(response, utils.getGson()));
 		}
 		
-		public ModelLimits getLimits() { return(limits); }
 		public String getCompletionPath() { return("/v1/messages"); }
 		
 		public void addAuthenticationHeaders(WebRequests.Params params, String apiKey) {
@@ -259,7 +360,6 @@ public abstract class ModelProvider
 		}
 
 		private Config cfg;
-		private ModelLimits.Simple limits;
 	}
 
 }

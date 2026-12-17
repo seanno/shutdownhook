@@ -122,7 +122,7 @@ public class ToolCalling
 	public static class ToolResponse
 	{
 		public String Content;
-		public boolean Stop; // if true, content will be sent as an assistent message a la STOP
+		public boolean Stop; // if true, content will be sent as an assistant message a la STOP
 
 		public static ToolResponse content(String content) { return(contentHelper(content, false)); }
 		public static ToolResponse stopContent(String content) { return(contentHelper(content, true)); }
@@ -424,8 +424,12 @@ public class ToolCalling
 	// +---------+
 
 	public static JsonObject getToolDescriptionFromSmartyPath(ToolClass toolClass, String path) throws Exception {
-
 		String json = Easy.stringFromSmartyPath(path);
+		return(getToolDescriptionFromString(toolClass, json));
+	}
+
+	public static JsonObject getToolDescriptionFromString(ToolClass toolClass, String json) throws Exception {
+
 		JsonObject jsonObj = JsonParser.parseString(json).getAsJsonObject();
 		JsonObject jsonFunc = jsonObj.get("function").getAsJsonObject();
 

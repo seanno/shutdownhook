@@ -1,0 +1,22 @@
+{
+  "type": "function",
+
+  "function": {
+    "name": "health_root",
+
+    "description": "Runs one of a list of known-safe commands by label.",
+	
+    "parameters": {
+      "type": "object",
+      "properties": {
+		
+        "label": {
+		  "type": "string",
+		  "enum": [ {{:raw LABELS}} ],
+		  "description": "The command to run. {{:raw DESCRIPTIONS}}. Labels are case-sensitive."
+		}
+      },
+      "required": [ "label" ]
+    }
+  }
+}

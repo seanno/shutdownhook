@@ -9,7 +9,9 @@ import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.lang.reflect.Type;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -154,12 +156,25 @@ public class Utility implements Closeable
 	}
 
 	public ProcessResult runProcess(String command, ProcessOptions options) throws Exception {
+		
+		List<String> commands = new ArrayList<String>();
+		commands.add("bash");
+		commands.add("-c");
+		commands.add(command);
+
+		return(runProcess(commands, options));
+	}
+
+	public ProcessResult runProcess(List<String> commands) throws Exception {
+		return(runProcess(commands, new ProcessOptions()));
+	}
+
+	public ProcessResult runProcess(List<String> commands, ProcessOptions options) throws Exception {
 
 		ProcessResult result = new ProcessResult();
 		result.ExitCode = 1;
 		
-		String[] commands = new String[] { "bash", "-c", command };
-		ProcessBuilder pb = new ProcessBuilder(commands);
+		ProcessBuilder pb = new ProcessBuilder(commands.toArray(new String[0]));
 		
 		pb.redirectErrorStream(options.CaptureErrorStream);
 		if (options.WorkingDirectory != null) pb.directory(new File(options.WorkingDirectory));
@@ -179,14 +194,15 @@ public class Utility implements Closeable
 			p.waitFor();
 			result.ExitCode = p.exitValue();
 			if (result.ExitCode != 0) {
-				log.warning(String.format("Error %d running process %s; output follows", result.ExitCode, command));
+				log.warning(String.format("Error %d running command %s; output follows",
+										  result.ExitCode, String.join(" ", commands)));
 				log.warning(result.Output);
 			}
 		}
 		catch (TimeoutException e) {
 			future.cancel(true);
 			p.destroyForcibly();
-			log.warning("TIMEOUT running process: " + command);
+			log.warning("TIMEOUT running process: " + String.join(" ", commands));
 		}
 
 		return(result);

@@ -1,0 +1,21 @@
+{
+  "type": "function",
+
+  "function": {
+    "name": "health_script",
+
+    "description": "Runs a command within a sandboxed environment. The current directory is the only place you can write, and the only place that survives between runs.",
+	
+    "parameters": {
+      "type": "object",
+      "properties": {
+		
+        "command": {
+		  "type": "string",
+		  "description": "The command to run."
+		}
+      },
+      "required": [ "command" ]
+    }
+  }
+}

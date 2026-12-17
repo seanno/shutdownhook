@@ -163,7 +163,6 @@ public class Conversation implements Closeable
 
 		try {
 			this.provider = ModelProvider.create(this);
-			this.limits = provider.getLimits();
 		}
 		catch (Exception e) {
 			this.close();
@@ -391,8 +390,8 @@ public class Conversation implements Closeable
 			// these are VERY rough estimates (not template, etc.)
 			// thus the SummaryTokenBudgetPct fudge factor
 			
-			long tokens = limits.countTokens(fetched);
-			long budget = limits.getInputTokenBudget(maxTokensEffective);
+			long tokens = provider.countTokens(fetched);
+			long budget = provider.getInputTokenBudget(maxTokensEffective);
 			long chunkSize = budget * cfg.SummaryTokenBudgetPct / 100;
 			int chunks = (int) ((tokens + chunkSize - 1) / chunkSize);
 
@@ -649,7 +648,7 @@ public class Conversation implements Closeable
 
 	private boolean pruneRequest(OpenAI.Request req) throws Exception {
 
-		long tokenBudget = limits.getInputTokenBudget(maxTokensEffective);
+		long tokenBudget = provider.getInputTokenBudget(maxTokensEffective);
 		if (tokenBudget <= 0) return(true); // degenerate case, just bail
 		
 		long requestTokens = provider.countTokens(req);
@@ -783,7 +782,7 @@ public class Conversation implements Closeable
 		
 		if (maxTokensEffective == 0) return(false);
 
-		long ceiling = limits.getContextSize() / cfg.MaxTokensCeilingDivisor;
+		long ceiling = provider.getContextSize() / cfg.MaxTokensCeilingDivisor;
 		if (maxTokensEffective >= ceiling) return(false);
 		
 		long newMaxTokens = maxTokensEffective + cfg.MaxTokens;
@@ -852,10 +851,6 @@ public class Conversation implements Closeable
 						Easy.stringToFile("/tmp/conversation.dump", response);
 						break;
 
-					case "limits":
-						response = conversation.limits.toString();
-						break;
-
 					default:
 						// use "prompt" instead of "lower" bc of trim, lazy
 						if (prompt.startsWith("token ")) {
@@ -884,7 +879,7 @@ public class Conversation implements Closeable
 							   : input));
 		
 		return(String.format("Raw tokens (not templated): %d",
-							 conversation.limits.countTokens(realInput)));
+							 conversation.provider.countTokens(realInput)));
 	}
 
 	// +-------+
@@ -970,7 +965,6 @@ public class Conversation implements Closeable
 	private long maxTokensEffective;
 
 	private ModelProvider provider;
-	private ModelLimits limits;
 
 	private Path verboseLogPath;
 
