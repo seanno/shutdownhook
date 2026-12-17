@@ -6,6 +6,8 @@ package com.shutdownhook.colossus;
 
 import java.io.Closeable;
 import java.io.File;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.lang.reflect.Type;
@@ -149,6 +151,7 @@ public class Utility implements Closeable
 		public String WorkingDirectory = null;
 		public Map<String,String> Environment = new HashMap<String,String>();
 		public int TimeoutSeconds = 60 * 20; // 20 minute default!
+		public int MaxOutputBytes = Integer.MAX_VALUE;
 	}
 
 	public ProcessResult runProcess(String command) throws Exception {
@@ -185,7 +188,12 @@ public class Utility implements Closeable
 		CompletableFuture<String> future =
 			exec.runAsyncEx("Utility.runProcess", new Exec.AsyncOperationEx() {
 				public String execute() throws Exception {
-					return(new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8));
+					
+					InputStream in = p.getInputStream();
+					String output = new String(in.readNBytes(options.MaxOutputBytes), StandardCharsets.UTF_8);
+					long extra = in.transferTo(OutputStream.nullOutputStream()); // drain the rest to finish process
+
+					return(extra == 0 ? output : output + String.format("\n[output cut, %d more bytes]", extra));
 				}
 			});
 

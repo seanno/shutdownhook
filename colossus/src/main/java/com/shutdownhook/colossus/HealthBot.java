@@ -11,6 +11,7 @@ package com.shutdownhook.colossus;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -44,6 +45,7 @@ public class HealthBot
 		public static class Config
 		{
 			public String ScriptPath = "/home/healthbot/bin/health-sh";
+			public int MaxOutputBytes = 30 * 1024;
 		}
 
 		public JsonObject initialize(ToolClass toolClass, Conversation conversation) throws Exception {
@@ -56,12 +58,8 @@ public class HealthBot
 			String command = ToolCalling.getStringField(arguments, "command");
 			if (Easy.nullOrEmpty(command)) throw new Exception("\"command\" parameter is required");
 
-			List<String> commands = new ArrayList<String>();
-			commands.add(cfg.ScriptPath);
-			commands.add(command);
-			
-			Utility.ProcessResult result = conversation.getUtils().runProcess(commands);
-			return(ToolResponse.content(result.toString()));
+			return(run(conversation, cfg.MaxOutputBytes,
+					   cfg.ScriptPath, command));
 		}
 
 		private Config cfg;
@@ -79,6 +77,7 @@ public class HealthBot
 		{
 			public String ScriptPath = "/home/healthbot/bin/health-root";
 			public String CommandsPath = "/home/healthbot/root-commands.csv";
+			public int MaxOutputBytes = 30 * 1024;
 		}
 
 		public JsonObject initialize(ToolClass toolClass, Conversation conversation) throws Exception {
@@ -92,12 +91,8 @@ public class HealthBot
 			if (Easy.nullOrEmpty(label)) throw new Exception("\"label\" parameter is required");
 			if (!labels.contains(label)) throw new Exception("invalid \"label\" parameter");
 
-			List<String> commands = new ArrayList<String>();
-			commands.add(cfg.ScriptPath);
-			commands.add(label);
-			
-			Utility.ProcessResult result = conversation.getUtils().runProcess(commands);
-			return(ToolResponse.content(result.toString()));
+			return(run(conversation, cfg.MaxOutputBytes,
+					   "sudo", "-n", cfg.ScriptPath, label));
 		}
 
 		private JsonObject getToolDescription(ToolClass toolClass) throws Exception {
@@ -139,6 +134,24 @@ public class HealthBot
 		private Config cfg;
 		private Set<String> labels;
  	}
+	
+	// +---------+
+	// | Helpers |
+	// +---------+
+	
+	private static ToolResponse run(Conversation conversation, int maxOutputBytes,
+									String... command) throws Exception {
+
+		Utility.ProcessOptions options = new Utility.ProcessOptions();
+		options.CaptureErrorStream = true;
+		options.MaxOutputBytes = maxOutputBytes;
+
+		Utility.ProcessResult result = conversation.getUtils().runProcess(Arrays.asList(command), options);
+		if (result.ExitCode == 0) return(ToolResponse.content(result.Output));
+
+		String why = (result.ExitCode == 124 ? "script timed out" : "exit code " + result.ExitCode);
+		return(ToolResponse.content(result.Output + "\n[" + why + "]"));
+	}
 	
 	// +---------+
 	// | Members |
