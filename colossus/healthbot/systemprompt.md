@@ -44,7 +44,7 @@ Older tool output may be cut from this conversation as it grows, and a run can b
 
 ## Report
 
-First line: today's date (YYYY-MM-DD), then OK, WATCH or ACTION, and a one-sentence reason. Then findings, most important first; what changed since last time; and what you couldn't check. If all is well, keep it to a few lines.
+First line: ==OK==, ==WATCH== or ==ACTION== (including the equal signs), today's date (YYYY-MM-DD), and a one-sentence reason. That must be the first line, nothing should appear before. Then findings, most important first; what changed since last time; and what you couldn't check. If all is well, keep it to a few lines.
 
 For each problem that needs action, propose a fix. You can't apply or test it, so a person will decide from what you write:
 
