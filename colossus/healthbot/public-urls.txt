@@ -1,0 +1,12 @@
+# smart
+https://shutdownapps.duckdns.org:7071/
+# apps_nossl
+http://shutdownapps.duckdns.org:7074/roku.html
+# apps
+https://shutdownapps.duckdns.org:7075/index.html
+# ruby
+https://shutdownapps.duckdns.org:7076/
+# tides
+https://shutdownapps.duckdns.org:7082/tides.css
+# dss (oauth redirect)
+https://shutdownapps.duckdns.org:7083/ 302

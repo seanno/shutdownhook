@@ -1,0 +1,19 @@
+#!/bin/bash
+# Fetch each public URL the way users reach it: DNS, jump box, tunnel, app.
+# List lines are "URL [expected-status]"; the default is 200.
+# Runs as healthbot, since it doesn't need root.
+LIST=/home/healthbot/public-urls.txt
+
+grep -Ev '^[[:space:]]*(#|$)' "$LIST" | {
+  while read -r url expect; do
+    (
+      out=$(runuser -u healthbot -- curl -sS -o /dev/null --max-time 8 \
+              -w '%{http_code} %{time_total}s %{redirect_url}' "$url" 2>&1)
+      out=${out//$'\n'/ }
+      code=${out%% *}
+      [ "$code" = "${expect:-200}" ] && result=OK || result=FAIL
+      echo "$result $url (expected ${expect:-200}): $out"
+    ) &
+  done
+  wait
+}
