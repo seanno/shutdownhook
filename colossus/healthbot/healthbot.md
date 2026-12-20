@@ -19,18 +19,21 @@ Keep these two together:
 |---|---|
 | `bin/health-sh` | Sandboxed shell |
 | `bin/health-root` | Runs a root command by label |
+| `bin/health-nightly` | The nightly run: Colossus, then the report upload |
+| `bin/public-http` | Fetches each URL in `public-urls.txt` from outside, for the `public-http` label |
 | `root-commands.csv` | The approved root commands |
+| `public-urls.txt` | This machine's public URLs; starts empty |
 | `app/colossus-1.0-SNAPSHOT.jar` | Colossus; you supply this |
 | `conversation.json` | Model, tools and limits |
 | `systemprompt.md` | The prompt |
-| `.colossus-env` | Secrets, currently the Brave search key |
+| `.colossus-env` | Secrets: the Brave search key and the report upload URL |
 | `state/` | The agent's own space, kept between runs |
 | `logs/report.md` | The latest report, or a failure message |
 | `logs/last-run.log` | Colossus's log from the last run |
 
 `healthbot` can write only to `state/` and `logs/`. Root owns everything else. The agent's shell can see `state/` but nothing else here.
 
-Re-running the setup script replaces the two scripts in `bin/` and resets ownership. It never overwrites the CSV, `conversation.json`, the prompt, `.colossus-env`, the cron file or `state/`.
+Re-running the setup script replaces the four scripts in `bin/` and resets ownership. It never overwrites the CSV, `public-urls.txt`, `conversation.json`, the prompt, `.colossus-env`, the cron file or `state/`.
 
 > **Never give `healthbot` ownership of its home directory or `bin/`.** Sudo runs `bin/health-root` as root, so being able to replace that file means having root.
 
@@ -54,7 +57,7 @@ sudoedit /home/healthbot/conversation.json
 sudoedit /home/healthbot/.colossus-env
 ```
 
-In `conversation.json`, set `ApiUrl` and `ApiId` for the model, and add the shell and root tools. In `.colossus-env`, set `export BRAVE_API_KEY=...`.
+In `conversation.json`, set `ApiUrl` to your Colossus server. In `.colossus-env`, set `export BRAVE_API_KEY=...` and `export REPORT_TARGET_URL='...'`. The URL needs single quotes because it contains `&`, and its SAS must allow writes so each night can overwrite the last report. Without it, the report is just kept in `logs/`.
 
 The setup script checks that the sandbox can write to `state/` and not to the host. It then lists logs `healthbot` can't read, anything still missing, the root commands, and any sockets the sandbox doesn't hide.
 
@@ -77,10 +80,12 @@ If `/var/log/journal` doesn't exist, the journal is kept only in `/run`, which t
 | Read the latest report, with any requests | `sudo cat -v /home/healthbot/logs/report.md` |
 | Last run's log and errors | `sudo less /home/healthbot/logs/last-run.log` |
 | Change root commands | `sudoedit /home/healthbot/root-commands.csv` |
-| Change the schedule, pause, or see the full command to run it by hand | `sudoedit /etc/cron.d/healthbot` |
+| Run now | `sudo -u healthbot /home/healthbot/bin/health-nightly` |
+| Change the schedule, or pause | `sudoedit /etc/cron.d/healthbot` |
 | Remove everything | `sudo ./health-setup.sh remove` |
 
-- The job runs at 03:30 server time and is stopped after 2 hours.
+- The job runs at 07:15 server time (11:15 PM Pacific on a UTC server) and is stopped after 2 hours.
+- The report is uploaded after every run, including failed ones. If the upload fails, the reason is at the end of `last-run.log`. SAS URLs expire, so note the date.
 - `logs/report.md` is replaced every run. It is empty while a run is in progress, and ends with an `ACTION` line if the run fails or times out. The first line carries the date, so an old report is easy to spot if a run never started.
 - To start the agent's memory over, empty `state/`.
 - Use `sudo -u healthbot`, not plain `sudo`, for anything in `state/`. The agent controls that directory, and a link it made there could point root at another file.
@@ -122,25 +127,28 @@ One `label,command` per line, split at the first comma only. Lines starting with
 | `services` | All systemd services and their state, then which are enabled at boot |
 | `timers` | systemd timers, with last and next run |
 | `ports` | Listening ports and the processes that own them |
+| `public-http` | Each URL in `public-urls.txt`, fetched the way users reach it, with OK or FAIL |
+
+`public-urls.txt` takes one URL per line, optionally followed by the expected status, such as `302` for an app that redirects to a login page. All URLs are fetched at once with an 8-second limit, as `healthbot` rather than root. The model can't see the script or the list, so tell it in `notes.md` what to expect.
 
 The agent asks for new ones in the Requests section of its report, as `label,command` lines, and repeats them until they are granted. To approve one, copy its line into `root-commands.csv` by hand. First check that the command changes nothing, finishes on its own, prints nothing you wouldn't send to the model, and doesn't run or read anything in `state/`.
 
 ## The conversation
 
-Cron runs `Conversation` in `ask` mode with the message "Begin nightly run." Cron saves the final report to `logs/report.md`; the agent also keeps a dated copy in `state/reports/`.
+`health-nightly` runs `Conversation` in `ask` mode with the message "Begin nightly run." It saves the final report to `logs/report.md`; the agent also keeps a dated copy in `state/reports/`.
 
 ### Tools
 
-`ToolClasses` in `conversation.json` starts with web search only. The prompt covers these:
+`ToolClasses` in `conversation.json` starts with the first three of these:
 
 | Tool | Notes |
 |---|---|
-| Shell | Runs `["/home/healthbot/bin/health-sh", command]` |
-| Root command | Runs `["sudo", "-n", "/home/healthbot/bin/health-root", label]` |
+| Shell | `HealthBot$ScriptTool`. Runs `["/home/healthbot/bin/health-sh", command]` |
+| Root command | `HealthBot$RootTool`. Runs `["sudo", "-n", "/home/healthbot/bin/health-root", label]` |
 | Web search | `ToolCalling$WebSearch_Tool`. Reads `BRAVE_API_KEY` from the environment |
 | Subagent (optional) | `ToolCalling$SubAgent_Tool`. Must have a `Config`, even an empty `{}` |
 
-For the shell and root tools:
+If you change the shell or root tool, keep these:
 
 - Pass the command as an argument list to `ProcessBuilder`. Building a string for `bash -c` would let the model run commands outside the sandbox.
 - Merge stderr into the output and report a nonzero exit status.
@@ -159,7 +167,7 @@ And this to its Tools section:
 
 ### The search key
 
-Cron loads `.colossus-env` before starting Colossus. The file is readable only by root and `healthbot`, and the agent's shell can't see it or Colossus's environment. To run by hand, use the full command from the cron file so the key is loaded. Don't pass the key on the command line, where `ps` would show it to the agent.
+`health-nightly` loads `.colossus-env` before starting Colossus. The file is readable only by root and `healthbot`, and the agent's shell can't see it or Colossus's environment. To run by hand, use `health-nightly` so the key is loaded. Don't pass the key on the command line, where `ps` would show it to the agent.
 
 ### Other settings
 

@@ -81,7 +81,55 @@ while IFS= read -r line || [ -n "$line" ]; do
 done < "$LIST"
 echo "unknown label: $1" >&2; exit 2
 SH
-chown root:"$U" "$H"/bin/health-{sh,root}; chmod 750 "$H"/bin/health-{sh,root}
+cat > "$H/bin/health-nightly" <<'SH'
+#!/bin/sh
+# Nightly run. Cron calls this as healthbot.
+H=/home/healthbot
+REPORT=$H/logs/report.md
+LOG=$H/logs/last-run.log
+
+. $H/.colossus-env
+
+# stdout is the report, stderr is the log
+timeout 2h java -cp $H/app/colossus-1.0-SNAPSHOT.jar \
+  com.shutdownhook.colossus.Conversation $H/conversation.json \
+  ask "Begin nightly run." > $REPORT 2> $LOG ||
+  echo "$(date +%F) ACTION: healthbot run failed or timed out; see last-run.log" >> $REPORT
+
+# always upload, so a failed run shows up too
+[ -n "$REPORT_TARGET_URL" ] || exit 0
+curl -sSf --max-time 60 -T $REPORT "$REPORT_TARGET_URL" \
+  -H "x-ms-blob-type: BlockBlob" \
+  -H "Content-Type: text/markdown; charset=utf-8" \
+  -H "x-ms-blob-cache-control: no-cache" >> $LOG 2>&1 ||
+  echo "report upload failed" >> $LOG
+SH
+cat > "$H/bin/public-http" <<'SH'
+#!/bin/bash
+# Fetch each public URL the way users reach it: DNS, any proxy or tunnel, app.
+# List lines are "URL [expected-status]"; the default is 200.
+# Runs as healthbot, since it doesn't need root.
+LIST=/home/healthbot/public-urls.txt
+
+URLS=$(grep -Ev '^[[:space:]]*(#|$)' "$LIST")
+[ -n "$URLS" ] || { echo "no URLs listed in $LIST"; exit 0; }
+
+echo "$URLS" | {
+  while read -r url expect; do
+    (
+      out=$(runuser -u healthbot -- curl -sS -o /dev/null --max-time 8 \
+              -w '%{http_code} %{time_total}s %{redirect_url}' "$url" 2>&1)
+      out=${out//$'\n'/ }
+      code=${out%% *}
+      [ "$code" = "${expect:-200}" ] && result=OK || result=FAIL
+      echo "$result $url (expected ${expect:-200}): $out"
+    ) &
+  done
+  wait
+}
+SH
+chown root:"$U" "$H"/bin/{health-sh,health-root,health-nightly,public-http}
+chmod 750 "$H"/bin/{health-sh,health-root,health-nightly,public-http}
 
 # Yours to edit: never overwritten on a re-run.
 [ -e "$H/root-commands.csv" ] || cat > "$H/root-commands.csv" <<'CSV'
@@ -92,8 +140,15 @@ docker,docker ps -a
 services,systemctl list-units --type=service --all --no-pager --plain; systemctl list-unit-files --type=service --state=enabled --no-pager
 timers,systemctl list-timers --all --no-pager
 ports,ss -tulnp
+public-http,/home/healthbot/bin/public-http
 CSV
 chown root:"$U" "$H/root-commands.csv"; chmod 640 "$H/root-commands.csv"
+
+[ -e "$H/public-urls.txt" ] || cat > "$H/public-urls.txt" <<'TXT'
+# One public URL per line, optionally followed by the expected status (default 200), e.g.
+# https://example.duckdns.org:7083/ 302
+TXT
+chown root:"$U" "$H/public-urls.txt"; chmod 640 "$H/public-urls.txt"
 
 [ -e "$H/conversation.json" ] || cat > "$H/conversation.json" <<JSON
 {
@@ -106,9 +161,9 @@ chown root:"$U" "$H/root-commands.csv"; chmod 640 "$H/root-commands.csv"
   "SystemPrompt": "sp:$H/systemprompt.md",
 
   "ToolClasses": [
-    { "ClassName": "com.shutdownhook.colossus.ToolCalling\$WebSearch_Tool" },
     { "ClassName": "com.shutdownhook.colossus.HealthBot\$ScriptTool" },
-    { "ClassName": "com.shutdownhook.colossus.HealthBot\$RootTool" }
+    { "ClassName": "com.shutdownhook.colossus.HealthBot\$RootTool" },
+    { "ClassName": "com.shutdownhook.colossus.ToolCalling\$WebSearch_Tool" }
   ],
 
   "MaxTurns": 100,
@@ -118,7 +173,11 @@ chown root:"$U" "$H/root-commands.csv"; chmod 640 "$H/root-commands.csv"
 }
 JSON
 # Secrets for the "_S" settings. Loaded by the cron line.
-[ -e "$H/.colossus-env" ] || echo '#export BRAVE_API_KEY=your-key' > "$H/.colossus-env"
+[ -e "$H/.colossus-env" ] || cat > "$H/.colossus-env" <<'ENV'
+#export BRAVE_API_KEY=your-key
+# Azure blob SAS URL with write permission; single quotes because it has & in it
+#export REPORT_TARGET_URL='https://...'
+ENV
 if [ ! -e "$H/systemprompt.md" ] && [ -e "$SRC/systemprompt.md" ]; then
   cp "$SRC/systemprompt.md" "$H/"
 fi
@@ -138,7 +197,7 @@ install -o root -g root -m 440 "$t" "$SUDOERS"
 # Colossus prints only the final report to stdout; its logging goes to stderr.
 [ -e "$CRON" ] || cat > "$CRON" <<CRONTAB
 # m h dom mon dow user command
-15 7 * * * healthbot /home/healthbot/bin/health-nightly
+15 7 * * * $U $H/bin/health-nightly
 CRONTAB
 chown root:root "$CRON"; chmod 644 "$CRON"
 
@@ -172,8 +231,14 @@ echo "Still needed:"
 [ -e "$H/app/colossus-1.0-SNAPSHOT.jar" ] || echo "  $H/app/colossus-1.0-SNAPSHOT.jar"
 [ -e "$H/systemprompt.md" ] || echo "  $H/systemprompt.md"
 grep -q COLOSSUS-HOST "$H/conversation.json" && echo "  the real ApiUrl in $H/conversation.json"
-[ "$(grep -c '"ClassName"' "$H/conversation.json")" -ge 3 ] || echo "  the health-sh and health-root tools in $H/conversation.json"
+for c in ScriptTool RootTool; do
+  grep -q "HealthBot[$]$c" "$H/conversation.json" || echo "  HealthBot\$$c in $H/conversation.json"
+done
 grep -q '^export BRAVE_API_KEY=.' "$H/.colossus-env" || echo "  the Brave key in $H/.colossus-env (for web search)"
+grep -q '^export REPORT_TARGET_URL=.' "$H/.colossus-env" || echo "  REPORT_TARGET_URL in $H/.colossus-env (to upload the report)"
+grep -Evq '^[[:space:]]*(#|$)' "$H/public-urls.txt" || echo "  URLs in $H/public-urls.txt (for the public-http label)"
+grep -q '^public-http,' "$H/root-commands.csv" || echo "  the public-http label in $H/root-commands.csv"
+grep -q 'bin/health-nightly' "$CRON" || echo "  $CRON still has the old command; delete it and re-run this script"
 command -v java >/dev/null || echo "  java"
 command -v cron >/dev/null || echo "  cron"
 echo "Root commands ($H/root-commands.csv):"
