@@ -59,7 +59,7 @@ public class WebHooks implements Closeable
 			
 		public String ProxyUrl = "/pxy";
 		public String ProxyUrlParam = "s";
-		public String ProxyCommandFormat = "docker run colossus-utils PLAYWRIGHT \"%s\" true";
+		public String ProxyCommandFormat = "docker run --rm colossus-utils PLAYWRIGHT \"%s\" true";
 
 		public Utility.Config Utils = new Utility.Config();
 		
